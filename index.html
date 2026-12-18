@@ -210,15 +210,14 @@
       <p>Scrivi le tue frasi, crea un mazzo e lascia che sia il caso a scegliere.</p>
     </div>
     <div class="glass panel-box">
-      <label class="lbl" for="codeIn">Hai già un mazzo? Inserisci il codice</label>
-      <input id="codeIn" class="code-input" placeholder="XXXX-XXXX" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <a class="btn primary" href="#/nuovo" style="width:100%">✦ Crea un nuovo mazzo</a>
+      <div class="divider">oppure</div>
+      <label class="lbl" for="codeIn">Apri un mazzo ricevuto: incolla il link</label>
+      <input id="codeIn" class="field" placeholder="Link del mazzo (o vecchio codice XXXX-XXXX)" autocomplete="off" spellcheck="false">
       <div class="row" style="margin-top:12px">
-        <button class="btn primary" id="goDraw">Estrai</button>
-        <button class="btn" id="goEdit">Modifica</button>
+        <button class="btn" id="goOpen">Apri</button>
       </div>
       <div class="err" id="homeErr"></div>
-      <div class="divider">oppure</div>
-      <a class="btn" href="#/nuovo" style="width:100%">✦ Crea un nuovo mazzo</a>
     </div>
     <div class="recent" id="recent" hidden>
       <label class="lbl">I tuoi mazzi su questo dispositivo</label>
@@ -230,13 +229,12 @@
   <section id="view-edit" hidden>
     <div class="glass codebox" id="codeBox" hidden>
       <div>
-        <label class="lbl" style="margin:0">Codice del mazzo</label>
-        <div class="code" id="codeShow"></div>
-        <p>Conservalo: serve per estrarre e per modificare questo mazzo.</p>
+        <label class="lbl" style="margin:0">Link per estrarre</label>
+        <p>Chi lo apre può pescare le carte, ma non può cambiare il tuo mazzo. Se modifichi le carte, copia di nuovo il link.</p>
       </div>
       <div class="row" style="flex:none;gap:8px">
-        <button class="btn small" id="copyCode">Copia codice</button>
         <button class="btn small" id="copyLink">Copia link</button>
+        <button class="btn small ghost" id="delDeck">Elimina mazzo</button>
       </div>
     </div>
     <input class="field deck-name" id="deckName" placeholder="Nome del mazzo" maxlength="80">
@@ -253,8 +251,7 @@
     <div class="glass savebar">
       <span class="status" id="saveStatus">0 carte</span>
       <div class="row" style="flex:none;gap:8px">
-        <a class="btn ghost small" id="toDraw" hidden>Estrai ↗</a>
-        <button class="btn primary" id="saveBtn">Salva</button>
+        <button class="btn primary" id="toDraw">Estrai ↗</button>
       </div>
     </div>
   </section>
@@ -422,43 +419,60 @@
   const toastEl = $("#toast"); let toastT;
   function toast(msg){
     toastEl.textContent = msg; toastEl.classList.add("show");
-    clearTimeout(toastT); toastT = setTimeout(() => toastEl.classList.remove("show"), 2200);
+    clearTimeout(toastT); toastT = setTimeout(() => toastEl.classList.remove("show"), 2400);
   }
   const normCode = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const validCode = (c) => c.length === 8 && [...c].every(ch => ALPHABET.includes(ch));
-  const fmtCode = (c) => c.slice(0, 4) + "-" + c.slice(4);
   const esc = (s) => String(s).replace(/[&<>"']/g, ch => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[ch]));
-
-  async function api(method, code, body){
-    const url = "/api/deck" + (code ? `?code=${encodeURIComponent(code)}` : "");
-    const r = await fetch(url, {
-      method,
-      headers: body ? { "Content-Type": "application/json" } : {},
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const d = await r.json().catch(() => ({ error: "Errore di rete" }));
-    if (!r.ok) throw new Error(d.error || "Errore");
-    return d;
-  }
+  const newId = () => { const b = new Uint8Array(10); crypto.getRandomValues(b); return [...b].map(x => ALPHABET[x % ALPHABET.length]).join(""); };
+  const cleanCards = (arr) => (arr || []).map(c => String(c ?? "").trim()).filter(Boolean);
 
   async function copy(text, msg){
     try { await navigator.clipboard.writeText(text); toast(msg); }
     catch { prompt("Copia:", text); }
   }
 
-  // mazzi recenti su questo dispositivo (solo per comodità)
-  const RKEY = "consuelo.recent";
-  const getRecent = () => { try { return JSON.parse(localStorage.getItem(RKEY)) || []; } catch { return []; } };
-  function remember(code, name){
+  /* ---------- il mazzo dentro il link ----------
+     Il contenuto viene compresso e messo dopo il "#" dell'indirizzo:
+     quella parte non arriva mai al server, resta solo nel link. */
+  const b64u = {
+    enc(bytes){ let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); },
+    dec(str){ const s = atob(str.replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(s, c => c.charCodeAt(0)); },
+  };
+  async function pipe(bytes, stream){
+    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+  }
+  async function packDeck(deck){
+    const raw = new TextEncoder().encode(JSON.stringify({ n: deck.name || "", c: cleanCards(deck.cards) }));
+    if ("CompressionStream" in window) {
+      try { return "z" + b64u.enc(await pipe(raw, new CompressionStream("deflate-raw"))); } catch {}
+    }
+    return "j" + b64u.enc(raw);
+  }
+  async function unpackDeck(p){
+    let bytes = b64u.dec(p.slice(1));
+    if (p[0] === "z") bytes = await pipe(bytes, new DecompressionStream("deflate-raw"));
+    else if (p[0] !== "j") throw new Error();
+    const o = JSON.parse(new TextDecoder().decode(bytes));
+    const cards = cleanCards(o.c);
+    if (!cards.length) throw new Error();
+    return { name: String(o.n || "").slice(0, 80), cards };
+  }
+  const shareUrl = async (deck) => `${location.origin}${location.pathname}#/m/${await packDeck(deck)}`;
+
+  /* ---------- mazzi salvati su questo dispositivo ---------- */
+  const DKEY = "consuelo.decks";
+  const getDecks = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || []; } catch { return []; } };
+  const getDeck = (id) => getDecks().find(d => d.id === id);
+  function putDeck(deck){
     try {
-      const list = getRecent().filter(x => x.code !== code);
-      list.unshift({ code, name: name || "Mazzo senza nome", t: Date.now() });
-      localStorage.setItem(RKEY, JSON.stringify(list.slice(0, 10)));
-    } catch {}
+      const list = getDecks().filter(d => d.id !== deck.id);
+      list.unshift({ ...deck, t: Date.now() });
+      localStorage.setItem(DKEY, JSON.stringify(list));
+      return true;
+    } catch { toast("Impossibile salvare su questo dispositivo"); return false; }
   }
-  function forget(code){
-    try { localStorage.setItem(RKEY, JSON.stringify(getRecent().filter(x => x.code !== code))); } catch {}
-  }
+  function delDeck(id){ try { localStorage.setItem(DKEY, JSON.stringify(getDecks().filter(d => d.id !== id))); } catch {} }
 
   /* ================= viste ================= */
   const views = ["home", "edit", "draw", "loading"];
@@ -469,34 +483,48 @@
   function setNav(html){ $("#topnav").innerHTML = html; }
 
   /* ---------- HOME ---------- */
-  function showHome(){
+  function showHome(err){
     setNav("");
     show("home");
-    $("#homeErr").textContent = "";
-    const list = getRecent();
+    $("#homeErr").textContent = err || "";
+    const list = getDecks();
     $("#recent").hidden = !list.length;
-    $("#recentList").innerHTML = list.map(x =>
-      `<li><a href="#/mazzo/${x.code}"><span class="nm">${esc(x.name)}</span><span class="mono">${fmtCode(x.code)}</span></a></li>`
+    $("#recentList").innerHTML = list.map(d =>
+      `<li><a href="#/mazzo/${d.id}"><span class="nm">${esc(d.name || "Mazzo senza nome")}</span><span class="mono">${d.cards.length} ${d.cards.length === 1 ? "carta" : "carte"}</span></a></li>`
     ).join("");
   }
   const codeIn = $("#codeIn");
-  codeIn.addEventListener("input", () => {
-    let c = normCode(codeIn.value).slice(0, 8);
-    codeIn.value = c.length > 4 ? fmtCode(c) : c;
-    $("#homeErr").textContent = "";
-  });
-  function goWithCode(view){
-    const c = normCode(codeIn.value);
-    if (!validCode(c)) { $("#homeErr").textContent = "Il codice ha 8 caratteri, ad esempio ABCD-2345."; return; }
-    location.hash = `#/${view}/${c}`;
+  codeIn.addEventListener("input", () => $("#homeErr").textContent = "");
+  async function openInput(){
+    const v = codeIn.value.trim();
+    const m = v.match(/#\/m\/([A-Za-z0-9_-]+)/);
+    if (m) { codeIn.value = ""; location.hash = `#/m/${m[1]}`; return; }
+    const c = normCode(v);
+    if (validCode(c)) return importOld(c);
+    $("#homeErr").textContent = "Incolla il link completo che ti è stato mandato.";
   }
-  $("#goDraw").onclick = () => goWithCode("mazzo");
-  $("#goEdit").onclick = () => goWithCode("modifica");
-  codeIn.addEventListener("keydown", e => { if (e.key === "Enter") goWithCode("mazzo"); });
+  // recupera un mazzo dal vecchio sistema con codice, finché è ancora disponibile
+  async function importOld(code){
+    show("loading");
+    try {
+      const r = await fetch(`/api/deck?code=${code}`);
+      const d = await r.json();
+      if (!r.ok || !d.cards) throw new Error();
+      const deck = { id: newId(), name: d.name || "", cards: cleanCards(d.cards) };
+      putDeck(deck); codeIn.value = "";
+      toast("Mazzo recuperato e salvato qui");
+      location.hash = `#/modifica/${deck.id}`;
+    } catch {
+      showHome("Questo codice non è più disponibile. Chiedi il link del mazzo.");
+    }
+  }
+  $("#goOpen").onclick = openInput;
+  codeIn.addEventListener("keydown", e => { if (e.key === "Enter") openInput(); });
 
   /* ---------- EDITOR ---------- */
-  const ed = { code: null, cards: [], dirty: false, saving: false };
+  const ed = { id: null, cards: [] };
   const list = $("#cardsList");
+  let saveT;
 
   function autosize(t){ t.style.height = "auto"; t.style.height = t.scrollHeight + "px"; }
   function renderCards(focusIdx){
@@ -508,96 +536,79 @@
     if (focusIdx != null) list.querySelectorAll("textarea")[focusIdx]?.focus();
     updateStatus();
   }
-  function updateStatus(){
-    const n = ed.cards.filter(c => c.trim()).length;
-    $("#saveStatus").textContent = `${n} ${n === 1 ? "carta" : "carte"}` + (ed.dirty ? " · non salvato" : (ed.code ? " · salvato ✓" : ""));
+  function updateStatus(saved){
+    const n = cleanCards(ed.cards).length;
+    $("#saveStatus").textContent = `${n} ${n === 1 ? "carta" : "carte"}` + (saved ? " · salvato ✓" : "");
+    $("#codeBox").hidden = !n;
   }
-  function markDirty(){ ed.dirty = true; updateStatus(); }
+  function save(){
+    const cards = cleanCards(ed.cards);
+    if (!cards.length) return false;
+    if (!ed.id) { ed.id = newId(); history.replaceState(null, "", `#/modifica/${ed.id}`); }
+    return putDeck({ id: ed.id, name: $("#deckName").value.trim(), cards });
+  }
+  function changed(){
+    updateStatus();
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { if (save()) updateStatus(true); }, 400);
+  }
 
   list.addEventListener("input", e => {
     if (e.target.tagName !== "TEXTAREA") return;
     const i = +e.target.closest("li").dataset.i;
-    ed.cards[i] = e.target.value; autosize(e.target); markDirty();
+    ed.cards[i] = e.target.value; autosize(e.target); changed();
   });
   list.addEventListener("keydown", e => {
     if (e.target.tagName === "TEXTAREA" && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       const i = +e.target.closest("li").dataset.i;
-      ed.cards.splice(i + 1, 0, ""); renderCards(i + 1); markDirty();
+      ed.cards.splice(i + 1, 0, ""); renderCards(i + 1);
     }
   });
   list.addEventListener("click", e => {
     if (!e.target.classList.contains("icon-btn")) return;
     const i = +e.target.closest("li").dataset.i;
-    ed.cards.splice(i, 1); renderCards(); markDirty();
+    ed.cards.splice(i, 1); renderCards(); changed();
   });
-  $("#addCard").onclick = () => { ed.cards.push(""); renderCards(ed.cards.length - 1); markDirty(); };
+  $("#addCard").onclick = () => { ed.cards.push(""); renderCards(ed.cards.length - 1); };
   $("#bulkAdd").onclick = () => {
     const lines = $("#bulkIn").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     if (!lines.length) return;
-    ed.cards = ed.cards.filter(c => c.trim()).concat(lines);
+    ed.cards = cleanCards(ed.cards).concat(lines);
     $("#bulkIn").value = ""; $(".bulk").open = false;
-    renderCards(); markDirty(); toast(`${lines.length} carte aggiunte`);
+    renderCards(); changed(); toast(`${lines.length} carte aggiunte`);
   };
-  $("#deckName").addEventListener("input", markDirty);
+  $("#deckName").addEventListener("input", changed);
 
-  function showCodeBox(){
-    $("#codeBox").hidden = !ed.code;
-    $("#toDraw").hidden = !ed.code;
-    if (ed.code) {
-      $("#codeShow").textContent = fmtCode(ed.code);
-      $("#toDraw").href = `#/mazzo/${ed.code}`;
-    }
-  }
-  $("#copyCode").onclick = () => copy(fmtCode(ed.code), "Codice copiato");
-  $("#copyLink").onclick = () => copy(`${location.origin}/#/mazzo/${ed.code}`, "Link copiato");
-
-  $("#saveBtn").onclick = async () => {
-    if (ed.saving) return;
-    const cards = ed.cards.map(c => c.trim()).filter(Boolean);
-    const name = $("#deckName").value.trim();
-    if (!cards.length) { toast("Aggiungi almeno una carta"); return; }
-    ed.saving = true;
-    const btn = $("#saveBtn"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
-    try {
-      const res = ed.code ? await api("PUT", ed.code, { name, cards }) : await api("POST", null, { name, cards });
-      const isNew = !ed.code;
-      ed.code = res.code; ed.cards = res.cards; ed.dirty = false;
-      remember(ed.code, name);
-      renderCards(); showCodeBox();
-      if (isNew) {
-        history.replaceState(null, "", `#/modifica/${ed.code}`);
-        setNav(editNav());
-        toast("Mazzo creato ✓");
-      } else toast("Salvato");
-    } catch (e) {
-      toast(e.message);
-    } finally {
-      ed.saving = false; btn.disabled = false; btn.textContent = "Salva";
-    }
+  $("#copyLink").onclick = async () => {
+    clearTimeout(saveT); save();
+    copy(await shareUrl({ name: $("#deckName").value.trim(), cards: ed.cards }), "Link copiato");
   };
-  const editNav = () => ed.code ? `<a class="btn small" href="#/mazzo/${ed.code}">Estrai ↗</a>` : "";
+  $("#toDraw").onclick = () => {
+    clearTimeout(saveT);
+    if (!save()) { toast("Aggiungi almeno una carta"); return; }
+    location.hash = `#/mazzo/${ed.id}`;
+  };
+  $("#delDeck").onclick = () => {
+    if (!confirm("Eliminare questo mazzo da questo dispositivo?")) return;
+    clearTimeout(saveT);
+    if (ed.id) delDeck(ed.id);
+    ed.id = null; location.hash = "#/";
+  };
 
-  async function showEdit(code){
-    if (code) {
-      show("loading");
-      try {
-        const d = await api("GET", code);
-        ed.code = d.code; ed.cards = d.cards.slice(); $("#deckName").value = d.name || "";
-        remember(d.code, d.name);
-      } catch (e) {
-        if (/non trovato/i.test(e.message)) forget(code);
-        showHome(); $("#homeErr").textContent = e.message; return;
-      }
+  function showEdit(id){
+    clearTimeout(saveT);
+    if (id) {
+      const d = getDeck(id);
+      if (!d) return showHome("Mazzo non trovato su questo dispositivo.");
+      ed.id = d.id; ed.cards = d.cards.slice(); $("#deckName").value = d.name || "";
     } else {
-      ed.code = null; ed.cards = ["", "", ""]; $("#deckName").value = "";
+      ed.id = null; ed.cards = ["", "", ""]; $("#deckName").value = "";
     }
-    ed.dirty = false;
-    setNav(editNav());
-    show("edit"); renderCards(code ? null : 0); showCodeBox();
+    setNav(`<a class="btn small ghost" href="#/">I miei mazzi</a>`);
+    show("edit"); renderCards(id ? null : 0);
   }
-
-  addEventListener("beforeunload", e => { if (ed.dirty && !$("#view-edit").hidden) { e.preventDefault(); e.returnValue = ""; } });
+  addEventListener("pagehide", () => { if (!$("#view-edit").hidden) { clearTimeout(saveT); save(); } });
 
   /* ---------- ESTRAZIONE ---------- */
   const dr = { deck: null, pool: [], last: -1, drawn: 0, busy: false };
@@ -655,32 +666,41 @@
     updateCounter(); toast("Mazzo rimescolato");
   };
 
-  async function showDraw(code){
-    show("loading");
-    try {
-      dr.deck = await api("GET", code);
-      remember(dr.deck.code, dr.deck.name);
-    } catch (e) {
-      if (/non trovato/i.test(e.message)) forget(code);
-      showHome(); $("#homeErr").textContent = e.message; return;
-    }
-    setNav(`<a class="btn small ghost" href="#/modifica/${dr.deck.code}">Modifica</a>`);
-    $("#drawName").textContent = dr.deck.name || "Il tuo mazzo";
-    $("#drawCode").textContent = fmtCode(dr.deck.code);
+  function startDraw(deck, nav, sub){
+    dr.deck = deck;
+    setNav(nav);
+    $("#drawName").textContent = deck.name || "Il tuo mazzo";
+    $("#drawCode").textContent = sub;
     card.classList.remove("flipped");
     $("#backArt").innerHTML = art(300, 450);
     dr.last = -1; reshuffle(); updateCounter();
-    $("#drawBtn").disabled = !dr.deck.cards.length;
+    $("#drawBtn").disabled = !deck.cards.length;
     show("draw");
+  }
+  function showDrawLocal(id){
+    const d = getDeck(id);
+    if (!d) return showHome("Mazzo non trovato su questo dispositivo.");
+    startDraw(d, `<a class="btn small ghost" href="#/modifica/${d.id}">Modifica</a>`, "il tuo mazzo");
+  }
+  async function showDrawLink(payload){
+    let d;
+    try { d = await unpackDeck(payload); }
+    catch { return showHome("Questo link non è valido o è incompleto."); }
+    startDraw(d, `<button class="btn small ghost" id="keepCopy">Salva una copia</button>`, "mazzo condiviso");
+    $("#keepCopy").onclick = () => {
+      const deck = { id: newId(), name: d.name, cards: d.cards };
+      if (putDeck(deck)) { toast("Copia salvata nei tuoi mazzi"); location.hash = `#/modifica/${deck.id}`; }
+    };
   }
 
   /* ---------- router ---------- */
   function route(){
-    const [, view, raw] = location.hash.replace(/^#/, "").split("/");
-    const code = normCode(raw);
+    const [, view, raw = ""] = location.hash.replace(/^#/, "").split("/");
     if (view === "nuovo") showEdit(null);
-    else if (view === "modifica" && validCode(code)) showEdit(code);
-    else if (view === "mazzo" && validCode(code)) showDraw(code);
+    else if (view === "modifica" && raw) showEdit(raw);
+    else if (view === "mazzo" && raw && getDeck(raw)) showDrawLocal(raw);
+    else if (view === "mazzo" && validCode(normCode(raw))) importOld(normCode(raw)); // vecchi link
+    else if (view === "m" && raw) showDrawLink(raw);
     else showHome();
   }
   addEventListener("hashchange", route);

@@ -1,16 +1,18 @@
 # Consuelo · carte
 
-Sito per creare mazzi di carte (una frase per carta) ed estrarle a caso.
-Ogni mazzo ha un codice di 8 caratteri: chi non lo conosce non può vederlo né modificarlo.
+Sito per creare mazzi di carte (una frase per carta) ed estrarle a caso. Non usa database.
 
-- `index.html` – interfaccia (home, editor, estrazione)
-- `api/deck.js` – API serverless Vercel (GET / POST / PUT) che salva i mazzi su Redis (Upstash)
+- I mazzi si salvano nel browser del dispositivo su cui li crei (localStorage).
+- Per estrarre da un altro dispositivo o condividere un mazzo, usa **Copia link**: il contenuto del mazzo è compresso
+  nel link stesso, dopo il `#`, quindi non passa mai dal server. Chi apre il link può estrarre e salvarsi una copia,
+  ma non può modificare il tuo mazzo.
+- Se modifichi le carte, il link cambia: copialo di nuovo.
 
-## Deploy su Vercel
+File:
+- `index.html` – tutto il sito
+- `api/deck.js` – solo per recuperare i mazzi creati con il vecchio sistema a codice finché il database Upstash
+  è ancora collegato. Si può eliminare insieme al database quando non serve più.
 
-1. Su vercel.com → **Add New → Project** → importa questo repository (nessuna configurazione di build necessaria).
-2. Nel progetto → **Storage** → **Create Database** → **Upstash for Redis** (piano gratuito) → collegalo al progetto.
-   Vercel aggiunge da solo le variabili `KV_REST_API_URL` e `KV_REST_API_TOKEN`.
-3. **Redeploy** (Deployments → ⋯ → Redeploy) per far leggere le nuove variabili.
+## Deploy
 
-In alternativa si possono impostare a mano `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN`.
+Vercel pubblica automaticamente ogni modifica al branch `main`. Nessuna variabile d'ambiente necessaria.
